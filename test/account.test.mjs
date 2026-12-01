@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { parseAccountOutput, parsePercent, usageFailure } from "../lib/account.mjs"
+import { parseAccountOutput, parsePercent, usageFailure, usageFromAccount } from "../lib/account.mjs"
 import { TEXT } from "../lib/errors.mjs"
 import { LOCAL_MARKER, createPlugin } from "../lib/plugin.mjs"
 import { makeRig, sharedTmp } from "./rig.mjs"
@@ -38,15 +38,15 @@ describe("1. account-status JSON 的解析", () => {
     for (const v of [undefined, null, "", "  ", "42%", "abc", true, false, {}, [], "-1", "-0.5", NaN, Infinity, "Infinity", "1,5", "0x10", "1".repeat(40)]) expect(parsePercent(v)).toBeNull()
   })
   test("合法输出给出套餐、已用与不限", () => {
-    expect(parseAccountOutput('{"ok":true,"plan_name":" Pro 周卡 ","weekly_pct":42.5}')).toEqual({ plan: "Pro 周卡", unlimited: false, used: 42.5 })
-    expect(parseAccountOutput('{"plan_name":"Free","weekly_pct":"0"}')).toEqual({ plan: "Free", unlimited: false, used: 0 })
-    expect(parseAccountOutput('{"plan_name":"Max","weekly_pct":100}')).toEqual({ plan: "Max", unlimited: false, used: 100 })
-    expect(parseAccountOutput('{"weekly_pct":12}')).toEqual({ plan: "", unlimited: false, used: 12 })
+    expect(parseAccountOutput('{"ok":true,"plan_name":" Pro 周卡 ","weekly_pct":42.5}')).toEqual({ plan: "Pro 周卡", unlimited: false, used: 42.5, until: "" })
+    expect(parseAccountOutput('{"plan_name":"Free","weekly_pct":"0"}')).toEqual({ plan: "Free", unlimited: false, used: 0, until: "" })
+    expect(parseAccountOutput('{"plan_name":"Max","weekly_pct":100}')).toEqual({ plan: "Max", unlimited: false, used: 100, until: "" })
+    expect(parseAccountOutput('{"weekly_pct":12}')).toEqual({ plan: "", unlimited: false, used: 12, until: "" })
   })
   test("不限套餐不看 weekly_pct，也不产生百分比", () => {
-    expect(parseAccountOutput('{"plan_name":"Max","weekly_unlimited":true,"weekly_pct":88}')).toEqual({ plan: "Max", unlimited: true, used: null })
+    expect(parseAccountOutput('{"plan_name":"Max","weekly_unlimited":true,"weekly_pct":88}')).toEqual({ plan: "Max", unlimited: true, used: null, until: "" })
     expect(parseAccountOutput('{"plan_name":"Max","weekly_unlimited":1}').unlimited).toBe(true)
-    expect(parseAccountOutput('{"plan_name":"Max","weekly_unlimited":"false","weekly_pct":88}')).toEqual({ plan: "Max", unlimited: false, used: 88 })
+    expect(parseAccountOutput('{"plan_name":"Max","weekly_unlimited":"false","weekly_pct":88}')).toEqual({ plan: "Max", unlimited: false, used: 88, until: "" })
   })
   test("套餐名缺失或不可显示时不给出；一个可用字段都没有、非 JSON 按 account_output_invalid 拒绝", () => {
     expect(parseAccountOutput('{"weekly_pct":7}').plan).toBe("")
@@ -55,6 +55,67 @@ describe("1. account-status JSON 的解析", () => {
     for (const t of ['{"weekly_pct":"abc"}', "not json /private/secret", "", "[]", "null", '"x"', '{"weekly_pct":null}', '{"weekly_pct":-1}', '{"weekly_pct":"-2.5"}']) {
       let code = "none"
       try { parseAccountOutput(t) } catch (e) { code = e.code }
+      expect(code).toBe("account_output_invalid")
+    }
+  })
+  test("days_left：非负安全整数（数字或数字字符串，0 有效）按本地日历往后数 N 天，RFC 3339，不给 renew", () => {
+    const now = new Date(2026, 11, 1, 9, 30, 0)
+    const until = (v) => parseAccountOutput(JSON.stringify({ plan_name: "Pro", days_left: v }), now).until
+    const local = (v) => { const d = new Date(until(v)); return [d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()] }
+    for (const v of [0, "0", -0, " 0 "]) expect(until(v)).toBe(now.toISOString())
+    for (const [v, want] of [[30, [2026, 11, 31, 9]], ["31", [2027, 0, 1, 9]], ["30.0", [2026, 11, 31, 9]], ["1e1", [2026, 11, 11, 9]]]) expect(local(v)).toEqual(want)
+    expect(until(30)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/)
+    expect(JSON.stringify(usageFromAccount(parseAccountOutput('{"plan_name":"Pro","days_left":5}', now)))).not.toMatch(/renew/)
+  })
+  test("days_left 的边界：能表示成四位年份 RFC 3339 的都给出；超出 Date 或四位年份、非安全整数时按没有到期数据处理", () => {
+    const now = new Date(Date.UTC(2026, 11, 1, 0, 0, 0))
+    const until = (v) => parseAccountOutput(JSON.stringify({ plan_name: "Pro", days_left: v }), now).until
+    // 从 now 的本地日期到本地 9999-12-31 的天数 last。last − 1 天落在 9999-12-30，任何时区的 UTC 年份都还是 9999；
+    // last 天是否可表示取决于时区（UTC 可能已是 10000 年），给出时必须是本地 9999-12-31；last + 1 天一定超出四位年份。
+    const day = (y, m, d) => Date.UTC(y, m, d)
+    const last = Math.round((day(9999, 11, 31) - day(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000)
+    const localDate = (v) => { const d = new Date(until(v)); return [d.getFullYear(), d.getMonth(), d.getDate()] }
+    expect(until(last - 1)).toMatch(/^9999-12-3[01]T/)
+    expect(localDate(last - 1)).toEqual([9999, 11, 30])
+    if (until(last) !== "") expect(localDate(last)).toEqual([9999, 11, 31])
+    expect(until(last + 1)).toBe("")
+    for (const v of [last + 2, 2913000, 100000000, 100000001, Number.MAX_SAFE_INTEGER, String(Number.MAX_SAFE_INTEGER)]) expect(until(v)).toBe("")
+    for (const v of [undefined, null, "", " ", -1, "-1", 1.5, "2.5", "abc", "3天", true, {}, [], "Infinity", "1e400", 2 ** 53, "9007199254740993", "1".repeat(40)]) expect(until(v)).toBe("")
+  })
+  test("days_left 按十进制原文判断是否为非负整数：舍入后像整数的值不接受，冗长但精确的整数照常接受（字符串与 JSON 数字都一样）", () => {
+    const now = new Date("2026-12-01T08:00:00Z")
+    const next = new Date(now.getTime()); next.setDate(next.getDate() + 1)
+    const weekly = [{ name: "本周额度", used: 42.5, aside: true }]
+    const asString = (v) => usageFromAccount(parseAccountOutput(JSON.stringify({ plan_name: "Pro", weekly_pct: 42.5, days_left: v }), now))
+    const asNumber = (raw) => usageFromAccount(parseAccountOutput(`{"plan_name":"Pro","weekly_pct":42.5,"days_left":${raw}}`, now))
+    for (const of of [asString, asNumber]) {
+      for (const raw of ["-1e-400", "0.99999999999999999", "1.0000000000000001", "1e-1", "2.5e0", "9007199254740993", "1e400"]) expect(of(raw)).toEqual({ plan: "Pro", windows: weekly })
+      expect(of("1.00000000000000000000000000000000")).toEqual({ plan: "Pro", until: next.toISOString(), windows: weekly })
+      for (const raw of ["0", "0.0", "0e-400"]) expect(of(raw)).toEqual({ plan: "Pro", until: now.toISOString(), windows: weekly })
+      expect(of("0.5e1").until).toBe(new Date(new Date(now).setDate(now.getDate() + 5)).toISOString())
+    }
+    // 只有不合法的 days_left、没有其他可用字段：仍是 account_output_invalid；ok:false 照旧是 account_unavailable
+    for (const t of ['{"days_left":"-1e-400"}', '{"days_left":0.99999999999999999}']) {
+      let code = "none"
+      try { parseAccountOutput(t, now) } catch (e) { code = e.code }
+      expect(code).toBe("account_output_invalid")
+    }
+    let code = "none"
+    try { parseAccountOutput('{"ok":false,"days_left":3}', now) } catch (e) { code = e.code }
+    expect(code).toBe("account_unavailable")
+    // 原文只用于 days_left：weekly_pct 的 JSON 数字照旧按 JSON.parse 的结果
+    expect(usageFromAccount(parseAccountOutput('{"plan_name":"Pro","weekly_pct":0.99999999999999999,"days_left":1.0}', now))).toEqual({ plan: "Pro", until: next.toISOString(), windows: [{ name: "本周额度", used: 1, aside: true }] })
+  })
+  test("days_left 与其余字段互不影响：缺失、非法或无法表示时省略 until，套餐与周额度不变；只有合法的 days_left 也成结果", () => {
+    const now = new Date(2026, 11, 1, 9, 30, 0)
+    const of = (t) => usageFromAccount(parseAccountOutput(t, now))
+    expect(of('{"plan_name":"Pro","weekly_pct":42.5,"days_left":"0"}')).toEqual({ plan: "Pro", until: now.toISOString(), windows: [{ name: "本周额度", used: 42.5, aside: true }] })
+    expect(of('{"plan_name":"Max","weekly_unlimited":true,"days_left":3}')).toEqual({ plan: "Max", until: new Date(2026, 11, 4, 9, 30, 0).toISOString(), windows: [{ name: "本周额度", aside: true, display: "本周额度不限" }] })
+    for (const bad of ['"x"', "-1", "1.5", "null", '"-3"', "9007199254740991"]) expect(of(`{"plan_name":"Pro","weekly_pct":42.5,"days_left":${bad}}`)).toEqual({ plan: "Pro", windows: [{ name: "本周额度", used: 42.5, aside: true }] })
+    expect(of('{"days_left":5}')).toEqual({ until: new Date(2026, 11, 6, 9, 30, 0).toISOString() })
+    for (const t of ['{"days_left":-5}', '{"days_left":9007199254740991}']) {
+      let code = "none"
+      try { parseAccountOutput(t, now) } catch (e) { code = e.code }
       expect(code).toBe("account_output_invalid")
     }
   })
@@ -101,6 +162,17 @@ describe("2. auth.usage：自动发现（默认流程）", () => {
     expect((await usage(loaded(undefined))).windows).toEqual([{ name: "本周额度", used: 0, aside: true }])
     await setAccount('{"ok":true,"plan_name":"Max","weekly_unlimited":true}')
     expect(await usage(loaded(undefined))).toEqual({ plan: "Max", windows: [{ name: "本周额度", aside: true, display: "本周额度不限" }] })
+  })
+  test("days_left 经 auth.usage 顶层 until 交给 Magpie，不给 renew；0 是当天，非法时省略", async () => {
+    await setAccount('{"ok":true,"plan_name":"Pro 周卡","weekly_pct":42.5,"days_left":"0"}')
+    // 查询开始与结束时各取一次当地日期：跨过午夜时两天都算当天
+    const before = new Date().toDateString()
+    const zero = await usage(loaded(undefined))
+    expect([before, new Date().toDateString()]).toContain(new Date(zero.until).toDateString())
+    expect(zero.windows).toEqual([{ name: "本周额度", used: 42.5, aside: true }])
+    expect(zero.renew).toBeUndefined()
+    await setAccount('{"ok":true,"plan_name":"Pro 周卡","weekly_pct":42.5,"days_left":"abc"}')
+    expect(await usage(loaded(undefined))).toEqual({ plan: "Pro 周卡", windows: [{ name: "本周额度", used: 42.5, aside: true }] })
   })
   test("已用缺失或非数字：只显示套餐，绝不填 0", async () => {
     await setAccount('{"ok":true,"plan_name":"Pro","weekly_pct":"n/a"}')

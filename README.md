@@ -64,15 +64,17 @@
 
 OpusClaude 后台按这个请求头如何记录或展示请求，只能在真实的订阅上确认，目前还没有验证（见「已知范围」）。
 
-### 套餐与周额度（Magpie 的「用量」）
+### 套餐、到期与周额度（Magpie 的「用量」）
 
 插件实现了 Magpie 自己的 `auth.usage` 钩子，所以 Magpie「用量」页里 OpusClaude 账号的额度卡片和 `magpie quota opclaude` 会显示：
 
+- OpusClaude 自己的图标：`package.json` 的 `magpie.icon` 声明了一个自包含的小 SVG（`data:image/svg+xml`，橙底白环，深浅背景都能分辨），不引用外部图片。Magpie 装上插件后把它存进自己的图标目录，用在用量卡片上，与 ChatGPT、Grok 等卡片同一套布局
 - 套餐名（`plan_name`）
+- 套餐到期日期（`days_left`），跟在套餐名后面，用的是 Magpie 原生的套餐日期显示（例如「Pro 周卡 · Until Dec 31」，按界面语言本地化）。见下面的说明
 - 「本周额度」窗口的已用百分比（`weekly_pct`）。剩余由 Magpie 按已用算出，不是插件给出的
 - 套餐本周不限额度时（`weekly_unlimited`），窗口写的是「本周额度不限」，不给百分比。Magpie 0.1.4936 把这种只带 `display` 的窗口当文字窗口显示（`--json` 里标 `text: true`）；它在 `--json` 里同时补了 `used: 0` / `remaining: 100`，这是 Magpie 对文字窗口的统一处理，不是插件给出的读数
 
-数据来源只有一个：宿主机官方 `opclaude status` 查套餐时用的同一条命令，即 `opclauded account`（不带参数），读它标准输出上的 JSON。依据是官方安装脚本的 `oc_plan_json` / `oc_plan_print`。插件只读上面三个字段和 `ok`，不读钱包余额、到期时间，也不读 `message`。不需要填写任何新的凭据或选项。
+数据来源只有一个：宿主机官方 `opclaude status` 查套餐时用的同一条命令，即 `opclauded account`（不带参数），读它标准输出上的 JSON。依据是官方安装脚本的 `oc_plan_json` / `oc_plan_print`。插件只读 `plan_name`、`weekly_pct`、`weekly_unlimited`、`days_left` 和 `ok`，不读钱包余额，也不读 `message`。不需要填写任何新的凭据或选项。
 
 剩余百分比按 Magpie 的原生口径查看，各处显示的不一样：
 
@@ -87,6 +89,9 @@ OpusClaude 后台按这个请求头如何记录或展示请求，只能在真实
 | `weekly_pct` 是数字或数字字符串（含 `0`） | 套餐名，本周已用 N%；剩余为 100−N%，在 `--json`、额度 API 与页面的 Left 里查看 |
 | `weekly_unlimited` 为真 | 套餐名，「本周额度不限」 |
 | 有套餐名，但 `weekly_pct` 缺失或不是数字 | 只有套餐名。不填 0%，也不显示剩余 |
+| `days_left` 是非负安全整数（JSON 数字或数字字符串，含 `0`、`30.0`、`1e1` 这类写法；按十进制原文判断，`0.99999999999999999` 这类只是舍入后像整数的值不算），且换算出的日期能写成四位年份的 RFC 3339 时间 | 套餐名后加上估算的到期日期；`0` 显示为当天 |
+| `days_left` 缺失、为空、负数、带小数、不是数字，或大到换算不出四位年份的日期（约 9999 年底以后） | 不显示到期日期，套餐名和周额度照旧 |
+| 只有合法的 `days_left`，没有套餐名和周额度 | 只有到期日期 |
 | `ok` 为 `false`、命令退出码非零、超时、输出不是合法 JSON，或找不到宿主机安装 | 卡片上一句固定提示（见下表的 `account_*`），没有额度窗口。账号仍是已登录，请求照常可用 |
 
 几点约定：
@@ -97,7 +102,9 @@ OpusClaude 后台按这个请求头如何记录或展示请求，只能在真实
 - **Magpie 保留上一次读到的套餐名。** 查询失败时卡片上可能仍是上次的套餐名，旁边是这次的提示。
 - 宿主进程设了 `OPUSCLAUDE_PROXY=0` 时和请求一样报 `proxy_disabled`。还没登录时不去探测宿主机。
 
-公开的安装脚本没有给出可用的重置时刻，所以窗口不带重置时间；`days_left` 只是近似天数，插件不采用。
+公开的安装脚本没有给出可用的重置时刻，所以窗口不带重置时间。
+
+**到期日期是估算的。** 官方 `oc_plan_print` 对 `days_left` 的表述是「约 N 天后到期」，公开输出里没有精确的到期日期或时刻。插件在每次查询时，从本机当天往后数 N 个日历日，把结果作为 RFC 3339 时间放进 `auth.usage` 的顶层 `until`，Magpie 只显示其中的日期。所以这个日期可能和 OpusClaude 实际到期差一天左右，以 `opclaude status` 为准；每次刷新用量时重新估算。官方没有说明到期后是否自动续费，插件不填写 `renew`，Magpie 因此显示中性的「Until」，不写「Renews」或「Expires」。`days_left` 无效或缺失时插件不给 `until`，卡片只显示原来的套餐和周额度，不会因此报错。
 
 ## 前置条件
 
@@ -226,10 +233,10 @@ export MAGPIE_BUN="$HOME/.cache/magpie/bun/1.4.5/magpie-bun"
 MAGPIE_BUN="$MAGPIE_BUN" python3 scripts/e2e-magpie.py
 ```
 
-- `test`：周额度加入之前 macOS 159 个用例 / Linux 160 个用例（含 Linux `/proc/<pid>/exe` 实进程检查，其中使用自有 157426 字节等尺寸离线夹具测试两阶段 `PATH`、候选顺序与 `PATH` 缺省/显式为空，并通过沙箱路径注入控制固定系统 Claude 候选），覆盖启动器的静态解析（含官方四种转义）与默认发现、启动器与所属安装的绑定、目录属主与权限的逐级核对与 `prot` 栈出栈、只执行核对过的字节与原子无覆盖复用、确认物理位置、`OPUSCLAUDE_HOME` 与两个官方代理变量、宿主机版本经 `stdin` 读取的只读 `TMPDIR` 兼容与整组清理、固定临时名被占用时多路并发原子收敛到同一回退根、定位失败不外传原始异常、三条出站路径的身份头、旧配置兼容（含非默认的显式 home），以及 launch 输出解析与协议校验、可执行文件校验、请求转发、`Request` 与 `init` 的原生合并、设备头、成功与失败响应的脱敏、失败响应的期限、模型发现的期限与大小上限、请求取消、SSE 工具事件拼接、401 处理、端点白名单与跳转、环境代理零命中、端口并发、Bun 版本守卫（含预发布版本），以及周额度（`test/account.test.mjs`，23 个用例：`account-status` JSON 的解析、已用 0 与不限套餐、缺失与非数字不填 0、`ok:false` / 非零退出 / 超时 / 非法输出的固定文案、自动发现与旧的显式路径、`proxyHome` 的取舍、代理禁用与未登录、带 `LC_ALL` 与不带 `LC_ALL` 的最小环境、显式 home 含符号链接后接 `..` 时的双账号回归（A 为 42.5%、B 为 95%：先确认折叠出的目录确实读到 B，再确认插件读到 A；宿主环境把请求与额度一起指向 B，选项再覆盖回 A）。加上周额度后 macOS 上是 182 个用例；Linux 上还没有重跑。
+- `test`：周额度加入之前 macOS 159 个用例 / Linux 160 个用例（含 Linux `/proc/<pid>/exe` 实进程检查，其中使用自有 157426 字节等尺寸离线夹具测试两阶段 `PATH`、候选顺序与 `PATH` 缺省/显式为空，并通过沙箱路径注入控制固定系统 Claude 候选），覆盖启动器的静态解析（含官方四种转义）与默认发现、启动器与所属安装的绑定、目录属主与权限的逐级核对与 `prot` 栈出栈、只执行核对过的字节与原子无覆盖复用、确认物理位置、`OPUSCLAUDE_HOME` 与两个官方代理变量、宿主机版本经 `stdin` 读取的只读 `TMPDIR` 兼容与整组清理、固定临时名被占用时多路并发原子收敛到同一回退根、定位失败不外传原始异常、三条出站路径的身份头、旧配置兼容（含非默认的显式 home），以及 launch 输出解析与协议校验、可执行文件校验、请求转发、`Request` 与 `init` 的原生合并、设备头、成功与失败响应的脱敏、失败响应的期限、模型发现的期限与大小上限、请求取消、SSE 工具事件拼接、401 处理、端点白名单与跳转、环境代理零命中、端口并发、Bun 版本守卫（含预发布版本），以及周额度（`test/account.test.mjs`，加入套餐到期后 28 个用例：`account-status` JSON 的解析、已用 0 与不限套餐、缺失与非数字不填 0、`ok:false` / 非零退出 / 超时 / 非法输出的固定文案、自动发现与旧的显式路径、`proxyHome` 的取舍、代理禁用与未登录、带 `LC_ALL` 与不带 `LC_ALL` 的最小环境、显式 home 含符号链接后接 `..` 时的双账号回归（A 为 42.5%、B 为 95%：先确认折叠出的目录确实读到 B，再确认插件读到 A；宿主环境把请求与额度一起指向 B，选项再覆盖回 A）。加上周额度后 macOS 上是 182 个用例；再加上套餐到期（`days_left` 的解析、按本地日历估算日期、9999-12-31 前后的可表示与超出范围边界、按十进制原文判断整数（`"-1e-400"`、`0.99999999999999999` 不接受，`"1.000…0"` 接受）、`until` 经 `auth.usage` 交出且不带 `renew`、无效时保留套餐与周额度）后 macOS 上是 187 个用例，`test/account.test.mjs` 在 `TZ` 为 Asia/Shanghai、UTC、America/New_York、Pacific/Kiritimati、Etc/GMT+12 时都通过；Linux 上还没有重跑。
 - `scripts/verify-official-template.mjs` 按 SHA-256（`4371431b202dd47cce643ecade756f3524af55e123e55262431edff3db642be7`）核验外部官方启动器模板并用模拟安装对照。下方的断网容器分别验证固定系统位置为空和有已知 Claude 替身两种情况。
-- `scripts/check.mjs`：按 Magpie 加载插件的方式从目录加载，逐个检查各个钩子，包括 `auth.usage`。整个检查在空的 `HOME` 下运行，不看这台机器上真实的 OpusClaude 安装；没有安装时，请求返回 `launcher_not_found`。
-- `scripts/e2e-magpie.py`：用本机的 Magpie CLI 与网关做端到端验证，86 项检查。它需要 `MAGPIE_BUN` 指向兼容的 Bun，默认使用 macOS 应用内的 Magpie CLI（其他安装方式用 `MAGPIE_BIN` 指定）。
+- `scripts/check.mjs`：按 Magpie 加载插件的方式从目录加载，逐个检查各个钩子，包括 `auth.usage`（含 `days_left: 0` 给出当天的 `until`）和 `package.json` 的 `magpie.icon` 是自包含的 SVG data URI。整个检查在空的 `HOME` 下运行，不看这台机器上真实的 OpusClaude 安装；没有安装时，请求返回 `launcher_not_found`。
+- `scripts/e2e-magpie.py`：用本机的 Magpie CLI 与网关做端到端验证，99 项检查。它需要 `MAGPIE_BUN` 指向兼容的 Bun，默认使用 macOS 应用内的 Magpie CLI（其他安装方式用 `MAGPIE_BIN` 指定）。
 
 用更早的 Bun 运行时，这三条命令都会直接说明需要 Bun 1.4.3 或更高版本，然后以非零状态退出。
 
@@ -281,7 +288,7 @@ docker run --rm -v "$PWD":/w:ro -v "$HOME/.cache/linux-bun":/bun:ro debian:bookw
 
 `e2e-magpie.py` 起两套互相隔离的 Magpie。主机那套装了本插件和一套模拟安装：仿官方的 `opclaude` 启动器、假的 `claude`、假的 `opclauded`。另一套不装插件，经 Remote magpie 调用主机，相当于另一台机器。两个模拟客户端的自称版本（2.1.100 与 2.1.90）都与主机不同。
 
-`e2e-magpie.py` 在 Magpie 0.1.4936 上 86 项检查全部通过，2026 年 11 月在 0.1.4938 上重跑也通过（原有的 68 项在 Magpie 0.1.4781 上通过；加上周额度与普通文本 CLI 的断言后在 0.1.4936、0.1.4938 上通过）。0.1.4938 上四次运行中有一次，原有的「旧的显式配置成对时可用」一项返回 404（网关一时不认识模型），紧接着重跑两次都通过，这一项与周额度无关，原因没有查清。结果如下：
+`e2e-magpie.py` 在 Magpie 0.1.4936 上 86 项检查全部通过，2026 年 11 月在 0.1.4938 上重跑也通过（原有的 68 项在 Magpie 0.1.4781 上通过；加上周额度与普通文本 CLI 的断言后在 0.1.4936、0.1.4938 上通过）。0.1.4938 上四次运行中有一次，原有的「旧的显式配置成对时可用」一项返回 404（网关一时不认识模型），紧接着重跑两次都通过，这一项与周额度无关，原因没有查清。2026 年 12 月加入图标与套餐到期的 13 项断言后，在 Magpie 0.1.5254 上 99 项全部通过（这几项的第一版有 14 项，那一轮的一次运行同样只有上面这一项返回 404，重跑通过）。结果如下：
 
 - 不设任何插件选项即可登录。登录不询问路径、密钥或版本，Magpie 的插件设置里只有插件目录
 - `magpie models` 列出来自模拟代理的模型
@@ -291,6 +298,10 @@ docker run --rm -v "$PWD":/w:ro -v "$HOME/.cache/linux-bun":/bun:ro debian:bookw
 - 模型发现（`GET /v1/models`）到达模拟代理时带的也是主机的版本和 `X-App: cli`，与生成类请求一致
 - 普通文本的 `magpie quota opclaude` 显示套餐与「本周额度 42%」（42.5 取整；Magpie 的普通文本只列已用）；`weekly_pct` 非数字时只有套餐，没有额度窗口行
 - `magpie quota opclaude --json` 和网关的 `GET /v1/magpie/quotas` 显示套餐与「本周额度」已用 42.5%、剩余 57.5%（剩余由 Magpie 按 used 算出）。查询执行的是核对过的执行副本，不带参数，代理状态目录是 `<home>/proxy`。零用量（数字字符串 `"0"`）显示已用 0%、剩余 100%；不限套餐显示「本周额度不限」而没有百分比；`weekly_pct` 非数字时只有套餐名
+- 用量卡片（网关的 `GET /v1/magpie/quotas/cards`，即「用量」页与 Remote magpie 用的卡片数据）带 `file:<hash>.svg` 图标，Magpie 存下的文件与 `magpie.icon` 解码后逐字节相同。`account` 输出没有 `days_left` 时，卡片没有 `until` 和 `renew`，套餐与 `aside` 的「本周额度」照旧
+- `days_left: 0` 时，刷新卡片（`POST /v1/magpie/quotas/refresh`，只刷新一次）后卡片带当天的顶层 `until`，没有 `renew`，图标不变，「本周额度」仍是 `aside`。网关进程把用量缓存约一分钟、过期后先给旧数据再后台重读，所以卡片这一项先用刷新接口现读
+- `magpie quota opclaude --json`（每次是新进程，现读）：`days_left` 为数字 `0`、数字字符串 `"30"` 与 `"0"` 时带估算的 `until`（当天、30 天后、当天），没有 `renew`，套餐和「本周额度」不变；为负数、小数、非数字、`null` 或 `9007199254740991`（超出四位年份）时没有 `until`，套餐和周额度照旧，也没有错误；不限套餐加 `days_left: 3` 时同时有三天后的 `until` 与「本周额度不限」；只有合法的 `days_left` 时只有 `until`
+- 日期按查询前后各取一次的本地日期判定，读取跨过午夜时两天都算对。验证不检查 GUI 的渲染本身；Magpie 的 `planSpan` 用卡片的 `plan` 与 `until` 显示「套餐 · Until 日期」，`renew` 为空时用中性的「Until」
 - `opclauded account` 退出码非零、`ok:false`、输出不是 JSON 时，`magpie quota` 给出对应的固定提示和空的窗口，输出里没有模拟的密钥、状态目录路径或沙箱 home；账号仍是 `signed in`，下一条请求照常成功
 - 宿主环境设了 `OPCLAUDE_PROXY_HOME` 时，请求与周额度都从同一个代理状态目录读取；旧的显式配置成对时，周额度经显式给出的那个 opclauded 读取，代理目录的取舍（选项 > 宿主环境 > 默认）与默认流程相同
 - 宿主机升级（假的 `claude` 改报新版本）后，不重新登录，下一条请求即成功，请求头跟着变成新版本

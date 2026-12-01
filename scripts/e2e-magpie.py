@@ -23,7 +23,7 @@ MAGPIE_BIN  magpie 可执行文件，默认 /Applications/magpie.app/Contents/Ma
 里面的 security 和 secret-tool 是无操作的替身，Magpie 子进程对钥匙串的调用不会落到系统工具上。
 沙箱里的进程都被告知一个环境代理，用来确认插件的请求不经过环境代理。
 """
-import contextlib, hashlib, json, os, pathlib, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, contextlib, datetime, hashlib, json, os, pathlib, re, shutil, signal, socket, subprocess, sys, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 MAGPIE = os.environ.get("MAGPIE_BIN", "/Applications/magpie.app/Contents/MacOS/magpie")
@@ -352,6 +352,83 @@ with tempfile.TemporaryDirectory(prefix="opclaude-e2e-") as tmp, contextlib.Exit
     # Magpie 0.1.4936 的 CLI 与网关不回传 aside 字段（它只在路由内部生效）；aside 由 Bun 测试对钩子返回值断言。
     check("gateway GET /v1/magpie/quotas: plan and weekly used 42.5 / remaining 57.5",
           code == 200 and find_quota(quotas, name="本周额度", used=42.5) and find_quota(quotas, remaining=57.5), f"{code} {json.dumps(quotas, ensure_ascii=False)[-700:]}")
+    # 2c. 用量卡片图标与套餐到期（until）：图标来自 package.json 的 magpie.icon（data:image/svg+xml），
+    #     Magpie 存成 file:<hash>.svg 交给卡片；until 是 days_left 按查询时刻估算的 RFC 3339 日期，renew 不声明。
+    def opclaude_quota(node):
+        if isinstance(node, dict):
+            return [node] if node.get("provider") == "opclaude" else [q for v in node.values() for q in opclaude_quota(v)]
+        return [q for x in node for q in opclaude_quota(x)] if isinstance(node, list) else []
+
+    def until_date(q):
+        try:
+            return datetime.datetime.fromisoformat(q["until"].replace("Z", "+00:00")).astimezone().date()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None
+
+    def read_dated(read):
+        # 读取前后各取一次本地日期：读取跨过午夜时，until 落在这两天任一天加 N 天都算对
+        before = datetime.date.today()
+        out = read()
+        return out, {before, datetime.date.today()}
+
+    def due_in(q, days, dates):
+        return until_date(q) in {d + datetime.timedelta(days=days) for d in dates}
+
+    # 用量页卡片（GUI 与 Remote magpie 共用的 SubscriptionQuota）带 icon；/v1/magpie/quotas 与 CLI 的报告类型没有 icon 字段。
+    def cards_gateway():
+        code, _, body, _ = http(base, "/v1/magpie/quotas/cards")
+        return opclaude_quota(json.loads(body)) if code == 200 else []
+
+    def cli_opclaude():
+        result, text = quota_cli()
+        try:
+            return result, opclaude_quota(json.loads(result.stdout))
+        except ValueError:
+            return result, []
+
+    weekly = lambda q: find_quota(q, name="本周额度", used=42.5)
+    pkg_icon = json.loads((pathlib.Path(PLUGIN_DIR) / "package.json").read_text())["magpie"]["icon"]
+    card = (cards_gateway() or [{}])[0]
+    icon_name = card.get("icon", "").removeprefix("file:") if card.get("icon", "").startswith("file:") else ""
+    icon_file = next((p for p in host_home.rglob(icon_name) if p.is_file()), None) if icon_name else None
+    check("usage card (/v1/magpie/quotas/cards): the OpusClaude card has its own icon from package.json magpie.icon, kept by Magpie as the same SVG",
+          icon_file is not None and icon_file.suffix == ".svg" and icon_file.read_bytes() == base64.b64decode(pkg_icon.split(",", 1)[1]),
+          f"icon={card.get('icon')!r} file={icon_file}")
+    check("usage card: days_left missing from the account output: no until and no renew, plan and aside weekly window as before",
+          card.get("plan") == "Pro 周卡" and "until" not in card and "renew" not in card and find_quota(card, name="本周额度", used=42.5, aside=True), card)
+
+    # 每次 magpie quota 都是新进程、现读 account。网关进程把读数缓存约一分钟、过期后先给旧数据再后台重读，
+    # 所以卡片用刷新接口（POST /v1/magpie/quotas/refresh）现读一次后断言。
+    set_account(json.dumps({"ok": True, "plan_name": "Pro 周卡", "weekly_pct": 42.5, "days_left": 0}))
+    (code, _, body, _), dates = read_dated(lambda: http(base, "/v1/magpie/quotas/refresh?provider=opclaude", payload={}, timeout=40))
+    cards = opclaude_quota(json.loads(body)) if code == 200 else []
+    check("usage card after refresh: days_left 0 gives a top-level until today, no renew, its own icon, plan and aside weekly window kept",
+          len(cards) == 1 and due_in(cards[0], 0, dates) and "renew" not in cards[0] and cards[0].get("icon") == card.get("icon")
+          and cards[0].get("plan") == "Pro 周卡" and find_quota(cards[0], name="本周额度", used=42.5, aside=True),
+          f"{code} {cards or body!r}"[:400])
+    for label, days in (("number 0 = today", 0), ("numeric string 30", "30"), ("numeric string 0", "0")):
+        set_account(json.dumps({"ok": True, "plan_name": "Pro 周卡", "weekly_pct": 42.5, "days_left": days}))
+        (result, cli_q), dates = read_dated(cli_opclaude)
+        check(f"quota --json: days_left {label}: until {int(days)} days after the read date, no renew, plan and weekly window kept",
+              result.returncode == 0 and len(cli_q) == 1 and due_in(cli_q[0], int(days), dates) and "renew" not in cli_q[0] and cli_q[0].get("plan") == "Pro 周卡" and weekly(cli_q[0]),
+              f"exit {result.returncode} {cli_q!r}")
+    for label, value in (("negative", -1), ("non-integer", 1.5), ("not a number", "abc"), ("null", None), ("beyond a four-digit year", 9007199254740991)):
+        set_account(json.dumps({"ok": True, "plan_name": "Pro 周卡", "weekly_pct": 42.5, "days_left": value}))
+        result, cli_q = cli_opclaude()
+        check(f"quota --json: invalid days_left ({label}): no until, plan and weekly window unchanged, no error",
+              result.returncode == 0 and len(cli_q) == 1 and "until" not in cli_q[0] and cli_q[0].get("plan") == "Pro 周卡" and weekly(cli_q[0]) and "error" not in cli_q[0],
+              f"exit {result.returncode} {cli_q!r}")
+    set_account('{"ok":true,"plan_name":"Max 套餐","weekly_unlimited":true,"days_left":3}')
+    (result, cli_q), dates = read_dated(cli_opclaude)
+    check("quota --json: unlimited weekly plan with days_left 3: until 3 days after the read date and the 本周额度不限 text window",
+          result.returncode == 0 and len(cli_q) == 1 and due_in(cli_q[0], 3, dates)
+          and find_quota(cli_q[0], name="本周额度", display="本周额度不限") and "renew" not in cli_q[0], f"exit {result.returncode} {cli_q!r}")
+    set_account('{"ok":true,"days_left":7}')
+    (result, cli_q), dates = read_dated(cli_opclaude)
+    check("quota --json: only a valid days_left: a result with until and no window or error",
+          result.returncode == 0 and len(cli_q) == 1 and due_in(cli_q[0], 7, dates) and cli_q[0].get("windows") == [] and "error" not in cli_q[0],
+          f"exit {result.returncode} {cli_q!r}")
+    set_account_default()
     set_account('{"ok":true,"plan_name":"Zero 套餐","weekly_pct":"0"}')
     result, text = quota_cli()
     try:

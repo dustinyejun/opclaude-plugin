@@ -48,6 +48,11 @@ try {
   const hooks = await fn({ client: {} }, undefined)
   ok(`作为插件加载：${label} -> hooks ${Object.keys(hooks).join(", ")}`)
 
+  // 用量卡片图标：package.json 的 magpie.icon，自包含的 data:image/svg+xml URI（Magpie 最多 1 MB），不依赖外部图片。
+  const icon = pkg.magpie?.icon ?? ""
+  const svg = icon.startsWith("data:image/svg+xml;base64,") ? Buffer.from(icon.slice(26), "base64").toString() : ""
+  if (!svg.includes("<svg") || icon.length > 4096 || /https?:\/\/(?!www\.w3\.org\/2000\/svg)/.test(svg)) fail("package.json 应在 magpie.icon 声明自包含的小 SVG data URI")
+  else ok(`magpie.icon：自包含 SVG data URI，${icon.length} 字节，无外部引用`)
   if (hooks.auth?.provider !== "opclaude") fail("auth.provider 应为 opclaude")
   else ok("auth.provider = opclaude")
   if (hooks.provider?.id !== "opclaude") fail("provider.id 应为 opclaude")
@@ -114,6 +119,13 @@ try {
     const quota = await usageOf(loaded)
     if (JSON.stringify(quota) === JSON.stringify({ plan: "Pro 周卡", windows: [{ name: "本周额度", used: 42.5, aside: true }] })) ok("auth.usage：套餐 Pro 周卡，本周额度已用 42.5（aside，不参与路由）")
     else fail(`auth.usage 应给出套餐与周已用，实际 ${JSON.stringify(quota)}`)
+    rig.st.account = '{"ok":true,"plan_name":"Pro 周卡","weekly_pct":42.5,"days_left":0}'
+    await rig.sync()
+    // 查询前后各取一次本地日期：跨午夜时两天都算当天
+    const dayBefore = new Date().toDateString()
+    const expiring = await usageOf(loaded)
+    if (expiring.until && [dayBefore, new Date().toDateString()].includes(new Date(expiring.until).toDateString()) && expiring.renew === undefined && expiring.windows?.[0]?.used === 42.5) ok(`auth.usage：days_left 0 给出当天的估算到期 until ${expiring.until}，不声明 renew`)
+    else fail(`days_left 0 应给出当天的 until，实际 ${JSON.stringify(expiring)}`)
     rig.st.account = '{"ok":true,"plan_name":"Max","weekly_unlimited":true}'
     await rig.sync()
     const unlimited = await usageOf(loaded)
