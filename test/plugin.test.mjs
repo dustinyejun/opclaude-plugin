@@ -27,6 +27,7 @@ afterAll(async () => {
 beforeEach(async () => {
   delete rig.st.proxyTicket
   rig.st.omitSonnet55 = 0
+  rig.st.sonnetName = ""
   Object.assign(rig.st, { mode: "proxy", ticket: "ticket-A-fake", device: "device-fake", delayMs: 0, status: 200, redirect: 0, hang: 0, echoError: 0, bodyDelayMs: 0, bigBody: 0, batchDelay: 0, statusText: "", openError: 0, jsonEsc: 0, echoSuccess: 0 })
   await rig.sync()
   rig.seen.proxy.length = 0
@@ -164,8 +165,20 @@ describe("插件注册与发现", () => {
     const list = await hooks.provider.models({ models: {} }, {})
     expect(list).toEqual({
       "claude-fable-5-2": { id: "claude-fable-5-2", name: "Fable 5.2" },
-      "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+      "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "claude-sonnet-5-5" },
     })
+  })
+  test("代理已有 Sonnet 5.5 条目或调用方留有元数据时，合并后仍是代理的显示名与调用方的上下文元数据，请求 ID 不变", async () => {
+    hooks = createPlugin(settings())
+    rig.st.sonnetName = "Sonnet 5.5（代理）"; rig.st.omitSonnet55 = 0; await rig.sync()
+    const list = await hooks.provider.models({ models: { "claude-sonnet-5-5": { limit: { context: 200000 } } } }, {})
+    expect(list["claude-sonnet-5-5"]).toEqual({ limit: { context: 200000 }, id: "claude-sonnet-5-5", name: "Sonnet 5.5（代理）" })
+    const r = new Request(URL_(), { method: "POST", headers: { "content-type": "application/json", "anthropic-version": "2023-06-01" }, body: JSON.stringify(msg({ stream: false, model: "claude-sonnet-5-5" })) })
+    expect((await (await loader(settings())).fetch(r)).status).toBe(200)
+    expect(rig.seen.proxy.at(-1).model).toBe("claude-sonnet-5-5")
+    rig.st.omitSonnet55 = 1; await rig.sync()
+    const merged = await hooks.provider.models({ models: { "claude-sonnet-5-5": { limit: { context: 200000 } } } }, {})
+    expect(merged["claude-sonnet-5-5"]).toEqual({ limit: { context: 200000 }, id: "claude-sonnet-5-5", name: "claude-sonnet-5-5" })
   })
   test("/v1/models 规范化：id 必填，显示名是兼容读取的可选字段，拒绝畸形清单", () => {
     expect(parseModels({ data: [{ id: "a", display_name: "A" }, { id: "b", name: "B" }, { id: "c" }] })).toEqual({ a: { id: "a", name: "A" }, b: { id: "b", name: "B" }, c: { id: "c", name: "c" } })

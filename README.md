@@ -51,7 +51,7 @@
 
 每次调用和每次模型发现，插件都运行宿主机的 `opclauded launch`（见上），请求只发往这次 launch 给出的本机回环地址（`http://127.0.0.1:18827`–`18836`）。
 
-成功读取 `/v1/models` 后，插件会补上代理可能漏列的 `claude-sonnet-5-5`。代理已有该条目时，沿用代理返回的模型信息。
+成功读取 `/v1/models` 后，插件会补上代理可能漏列的 `claude-sonnet-5-5`，补列条目的显示名与 ID 相同（`claude-sonnet-5-5`，跟同提供方其他模型一致）。代理已有该条目时，沿用代理返回的模型信息（含它的显示名），调用方留有的上下文元数据（如 `limit.context`）照旧合并；转发时使用的模型 ID 不变。
 
 - 转发的请求是 `POST /v1/messages`（含流式 SSE 与工具事件）和 `POST /v1/messages/count_tokens`
 - 发往代理的请求头固定为 `User-Agent: claude-cli/<宿主机 Claude Code 版本> (external, cli)` 和 `X-App: cli`。请求方自带的 `User-Agent` 和 `X-App` 会先去掉，所以另一台机器上较旧或较新的 Claude Code 不影响发往代理的身份。生成请求、`count_tokens` 和模型发现（`GET /v1/models`）这三条出站路径用的是同一套请求头；读不到宿主机版本时三条路径都不发送。正文原样转发
@@ -354,6 +354,7 @@ chmod go-w ~/.local ~/.local/bin ~/.local/bin/opclaude ~/.local/bin/claude ~/.op
 - 真实机器之间跨网络的 Remote magpie 链路（验证用的是同一台机器上的两套隔离 Magpie，回环地址）
 - `/v1/models` 的返回格式。已确认的只有 `data[].id`。`display_name` 和 `name` 是可选的兼容字段，插件读到时用作显示名。上下文长度、输出上限等能力字段尚未确认，所以插件不填写这些元数据
 - 真实 `opclauded account` 的行为。周额度的字段依据是官方安装脚本的 `oc_plan_json` / `oc_plan_print`（`plan_name`、`weekly_pct`、`weekly_unlimited`、`ok`、`days_left`），只在按它写的模拟程序上验证过。插件按官方的调用方式不带参数，并把 `OPCLAUDE_PROXY_HOME` 设为显式值或 `<home>/proxy`；真实程序以内容绑定副本运行时能否据此找到现有代理的状态，还没有在真实安装上确认。真实输出若带有脚本没有展示的字段，插件也不会读取
+- 本周额度的开始与重置时间：**暂不展示。** Magpie 的 `auth.usage` 窗口原生支持 `resetsAt`（ISO 或毫秒）与 `span`（窗口秒数），由它显示重置时间并推算开始时间；但插件读取的 `opclauded account`（即官方 `GET /cli/auth/account-status`）目前没有可核实的周期字段：官方安装脚本只读 `plan_name`、`weekly_pct`、`weekly_unlimited`、`days_left`、`status`、`message`，官方公开控制台脚本里的周期字段（`weekly_window_start`、`effective_weekly.reset_at` 等）来自控制台自己登录后的订阅数据，不能证明 `account-status` 也带这些字段。没有可信来源时插件不给窗口 `resetsAt` / `span`，也不用 `days_left`、查询时刻或推算的周几/时区代替：文档只说周额度「自开通日起按周刷新」，控制台还有非整 7 天的月底过渡与续费桥接窗口。要补上这一项，需要在已登录的安装上只看 `opclauded account` 输出的键名（不输出值），或由官方文档列出 `account-status` 的周期字段；确认后再接入
 - 宿主机对 `127.0.0.1` 设置了代理时，需确认 `NO_PROXY` 放行回环地址
 
 本仓库不包含部署、推送或发布步骤。
