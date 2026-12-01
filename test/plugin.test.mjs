@@ -26,6 +26,7 @@ afterAll(async () => {
 })
 beforeEach(async () => {
   delete rig.st.proxyTicket
+  rig.st.omitSonnet55 = 0
   Object.assign(rig.st, { mode: "proxy", ticket: "ticket-A-fake", device: "device-fake", delayMs: 0, status: 200, redirect: 0, hang: 0, echoError: 0, bodyDelayMs: 0, bigBody: 0, batchDelay: 0, statusText: "", openError: 0, jsonEsc: 0, echoSuccess: 0 })
   await rig.sync()
   rig.seen.proxy.length = 0
@@ -156,6 +157,15 @@ describe("插件注册与发现", () => {
     rig.st.ticket = "ticket-B-fake"; await rig.sync()
     expect(Object.keys(await hooks.provider.models({ models: {} }, {})).length).toBe(2)
     expect(rig.seen.proxy.every((r) => r.authed)).toBe(true)
+  })
+  test("代理目录漏列 Sonnet 5.5 时，插件补上该模型", async () => {
+    hooks = createPlugin(settings())
+    rig.st.omitSonnet55 = 1
+    const list = await hooks.provider.models({ models: {} }, {})
+    expect(list).toEqual({
+      "claude-fable-5-2": { id: "claude-fable-5-2", name: "Fable 5.2" },
+      "claude-sonnet-5-5": { id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
+    })
   })
   test("/v1/models 规范化：id 必填，显示名是兼容读取的可选字段，拒绝畸形清单", () => {
     expect(parseModels({ data: [{ id: "a", display_name: "A" }, { id: "b", name: "B" }, { id: "c" }] })).toEqual({ a: { id: "a", name: "A" }, b: { id: "b", name: "B" }, c: { id: "c", name: "c" } })

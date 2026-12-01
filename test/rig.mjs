@@ -324,6 +324,7 @@ export async function makeRig({ dir = "", launcherHome = "", private: privateDir
     redirect: 0,
     hang: 0,
     echoError: 0, // 失败响应回显票据与设备 ID
+    omitSonnet55: 0, // 模拟代理接受 Sonnet 5.5 请求但没有在目录中列出它
     bodyDelayMs: 0, // /v1/models 正文各块之间的延迟
     bigBody: 0, // /v1/models 正文大小（字节），0 为正常清单
     batchDelay: 0, // SSE 批次之间的延迟
@@ -356,11 +357,13 @@ export async function makeRig({ dir = "", launcherHome = "", private: privateDir
     }
     if (url.pathname === "/v1/models") {
       if (st.bigBody) return new Response(bigBody(st.bigBody, st.bodyDelayMs), { headers: { "content-type": "application/json" } })
+      const data = [{ id: "claude-fable-5-2", display_name: "Fable 5.2", created_at: "2026-01-01" }]
+      if (!st.omitSonnet55) data.push({ id: "claude-sonnet-5-5" })
       if (st.bodyDelayMs) {
-        const parts = ['{"object":"list","data":[', '{"id":"claude-fable-5-2","display_name":"Fable 5.2"},', '{"id":"claude-sonnet-5-5"}]}']
+        const parts = ['{"object":"list","data":[', data.map((model) => JSON.stringify(model)).join(","), "]}"]
         return new Response(chunkedBody(parts, st.bodyDelayMs), { headers: { "content-type": "application/json" } })
       }
-      return Response.json({ object: "list", data: [{ id: "claude-fable-5-2", display_name: "Fable 5.2", created_at: "2026-01-01" }, { id: "claude-sonnet-5-5" }] })
+      return Response.json({ object: "list", data })
     }
     if (st.status >= 400) {
       if (st.openError) return new Response(new ReadableStream({ start() {} }), { status: st.status, statusText: st.statusText, headers: { "content-type": "application/json", "retry-after": "7" } })

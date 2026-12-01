@@ -51,6 +51,8 @@
 
 每次调用和每次模型发现，插件都运行宿主机的 `opclauded launch`（见上），请求只发往这次 launch 给出的本机回环地址（`http://127.0.0.1:18827`–`18836`）。
 
+成功读取 `/v1/models` 后，插件会补上代理可能漏列的 `claude-sonnet-5-5`。代理已有该条目时，沿用代理返回的模型信息。
+
 - 转发的请求是 `POST /v1/messages`（含流式 SSE 与工具事件）和 `POST /v1/messages/count_tokens`
 - 发往代理的请求头固定为 `User-Agent: claude-cli/<宿主机 Claude Code 版本> (external, cli)` 和 `X-App: cli`。请求方自带的 `User-Agent` 和 `X-App` 会先去掉，所以另一台机器上较旧或较新的 Claude Code 不影响发往代理的身份。生成请求、`count_tokens` 和模型发现（`GET /v1/models`）这三条出站路径用的是同一套请求头；读不到宿主机版本时三条路径都不发送。正文原样转发
 - 发往代理的鉴权头是 `Authorization: Bearer <票据>` 和 `X-OpusClaude-Device: <设备 ID>`。Magpie 自己的鉴权头，以及请求方自带的 `X-OpusClaude-Device`，都会先去掉再按当次运行态设置
